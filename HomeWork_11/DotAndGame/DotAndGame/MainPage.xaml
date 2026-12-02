@@ -32,18 +32,25 @@
         <Grid
             x:Name="ChatLayout"
             IsVisible="False"
-            RowDefinitions="Auto,*,Auto"
-            RowSpacing="15">
+            RowDefinitions="Auto,Auto,*,Auto"
+            RowSpacing="12">
+            
+            <Label
+                Text="DotAndGame"
+                Grid.Row="0"
+                FontSize="24"
+                FontAttributes="Bold" />
+                
+
 
             <Label
                 x:Name="UserNameLabel"
-                Grid.Row="0"
-                FontSize="20"
-                FontAttributes="Bold" />
+                Grid.Row="1"
+                FontSize="18" />
 
             <CollectionView
                 x:Name="MessagesCollectionView"
-                Grid.Row="1">
+                Grid.Row="2">
 
                 <CollectionView.ItemTemplate>
                     <DataTemplate>
@@ -57,13 +64,15 @@
             </CollectionView>
 
             <Grid
-                Grid.Row="2"
+                Grid.Row="3"
                 ColumnDefinitions="*,Auto"
                 ColumnSpacing="10">
 
                 <Entry
                     x:Name="MessageEntry"
-                    Placeholder="Введите сообщение" />
+                    Placeholder="Введите сообщение"
+                    ReturnType="Send"
+                    Completed="MessageEntry_Completed" />
 
                 <Button
                     Grid.Column="1"

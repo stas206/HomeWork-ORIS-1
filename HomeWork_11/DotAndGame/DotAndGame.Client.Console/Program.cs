@@ -2,8 +2,10 @@
 
 string host = "127.0.0.1";
 int port = 8888;
+
 using TcpClient client = new TcpClient();
-object _consoleLock = new();
+
+object consoleLock = new();
 
 using var cts = new CancellationTokenSource();
 
@@ -14,45 +16,47 @@ Console.CancelKeyPress += (_, e) =>
 };
 
 Console.Write("Введите свое имя: ");
-string? userName = null;
 
-while (!cts.Token.IsCancellationRequested)
+string? userName = Console.ReadLine();
+
+while (string.IsNullOrWhiteSpace(userName))
 {
-    string? input = Console.ReadLine();
-
-    if (cts.Token.IsCancellationRequested || input is null)
-    {
-        Console.WriteLine("Ввод имени прерван");
-        return;
-    }
-
-    if (string.IsNullOrWhiteSpace(input))
-    {
-        Console.WriteLine("Имя не может быть пустым или состоять только из пробелов");
-        continue;
-    }
-
-    userName = input.Trim();
-    break;
+    Console.WriteLine("Имя не может быть пустым.");
+    Console.Write("Введите свое имя: ");
+    userName = Console.ReadLine();
 }
+
+userName = userName.Trim();
+
 Console.WriteLine($"Добро пожаловать, {userName}");
-StreamReader? Reader = null;
-StreamWriter? Writer = null;
 
 try
 {
-    await client.ConnectAsync(host, port, cts.Token); 
-    Reader = new StreamReader(client.GetStream());
-    Writer = new StreamWriter(client.GetStream()) { AutoFlush = true };
+    await client.ConnectAsync(host, port, cts.Token);
 
-    Task receiveTask = ReceiveMessageAsync(Reader, cts);
+    using NetworkStream stream = client.GetStream();
+
+    using StreamReader reader = new StreamReader(stream);
+
+    using StreamWriter writer = new StreamWriter(stream)
+    {
+        AutoFlush = true
+    };
+
+    await writer.WriteLineAsync(userName);
+    
+    Task receiveTask = ReceiveMessageAsync(reader, cts);
+
     try
     {
-        await SendMessageAsync(Writer, cts);
+        await SendMessageAsync(writer, cts);
     }
     finally
     {
         await cts.CancelAsync();
+
+        client.Close();
+
         try
         {
             await receiveTask;
@@ -60,56 +64,33 @@ try
         catch (OperationCanceledException)
         {
         }
-
-        try
-        {
-            Writer?.Close();
-        }
-        catch
-        {
-        }
-
-        try
-        {
-            Reader?.Close();
-        }
-        catch
-        {
-        }
     }
 }
 catch (Exception ex)
 {
-    Console.WriteLine(ex.Message);
+    Print($"Ошибка: {ex.Message}");
 }
 
-async Task SendMessageAsync(StreamWriter writer, CancellationTokenSource cts)
+async Task SendMessageAsync(
+    StreamWriter writer,
+    CancellationTokenSource cts)
 {
-    await writer.WriteLineAsync(userName);
-    await writer.FlushAsync();
-    Console.WriteLine("Для отправки сообщений введите сообщение и нажмите Enter");
+    Console.WriteLine(
+        "Введите сообщение и нажмите Enter. Для выхода нажмите Ctrl+C.");
+
     while (!cts.Token.IsCancellationRequested)
     {
         string? message = Console.ReadLine();
 
         if (cts.Token.IsCancellationRequested || message is null)
-        {
             break;
-        }
 
         if (string.IsNullOrWhiteSpace(message))
-        {
             continue;
-        }
 
         try
         {
             await writer.WriteLineAsync(message);
-            await writer.FlushAsync();
-        }
-        catch (OperationCanceledException)
-        {
-            break;
         }
         catch (Exception ex)
         {
@@ -120,51 +101,45 @@ async Task SendMessageAsync(StreamWriter writer, CancellationTokenSource cts)
     }
 }
 
-async Task ReceiveMessageAsync(StreamReader reader, CancellationTokenSource cts)
+async Task ReceiveMessageAsync(
+    StreamReader reader,
+    CancellationTokenSource cts)
 {
-    while (!cts.Token.IsCancellationRequested)
+    try
     {
-        string? message;
+        while (!cts.Token.IsCancellationRequested)
+        {
+            string? message = await reader.ReadLineAsync(cts.Token);
 
-        try
-        {
-            message = await reader.ReadLineAsync(cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            break;
-        }
-        catch (Exception ex)
-        {
-            if (!cts.Token.IsCancellationRequested)
+            if (message is null)
             {
-                Print($"Ошибка при получении сообщений: {ex.Message}");
+                Print("Сервер закрыл соединение.");
                 await cts.CancelAsync();
+                break;
             }
-            break;
-        }
 
-        if (message is null)
-        {
-            if (!cts.Token.IsCancellationRequested)
+            if (!string.IsNullOrWhiteSpace(message))
             {
-                Print("Сервер закрыл соединение");
-                await cts.CancelAsync();
+                Print(message);
             }
-            break;
         }
-
-        if (string.IsNullOrEmpty(message))
+    }
+    catch (OperationCanceledException)
+    {
+    }
+    catch (Exception ex)
+    {
+        if (!cts.Token.IsCancellationRequested)
         {
-            continue;
+            Print($"Ошибка получения сообщений: {ex.Message}");
+            await cts.CancelAsync();
         }
-        Print(message);
     }
 }
 
 void Print(string message)
 {
-    lock (_consoleLock)
+    lock (consoleLock)
     {
         Console.WriteLine(message);
     }

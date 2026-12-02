@@ -6,6 +6,7 @@ namespace DotAndGame;
 public partial class MainPage : ContentPage
 {
     private readonly TcpChatClient _client = new();
+    private string _currentUserName = string.Empty;
 
     public ObservableCollection<string> Messages { get; }
         = new();
@@ -43,8 +44,10 @@ public partial class MainPage : ContentPage
                 8888,
                 userName);
 
+            _currentUserName = userName;
             UserNameLabel.Text =
                 $"Пользователь: {userName}";
+            Messages.Clear();
 
             LoginLayout.IsVisible = false;
             ChatLayout.IsVisible = true;
@@ -62,13 +65,22 @@ public partial class MainPage : ContentPage
         object sender,
         EventArgs e)
     {
-        string message =
-            MessageEntry.Text?.Trim() ?? string.Empty;
+        await SendMessageAsync();
+    }
+
+    private async void MessageEntry_Completed(
+        object sender,
+        EventArgs e)
+    {
+        await SendMessageAsync();
+    }
+
+    private async Task SendMessageAsync()
+    {
+        string message = MessageEntry.Text?.Trim() ?? string.Empty;
 
         if (string.IsNullOrWhiteSpace(message))
-        {
             return;
-        }
 
         try
         {
@@ -81,9 +93,10 @@ public partial class MainPage : ContentPage
             await DisplayAlertAsync(
                 "Ошибка отправки",
                 ex.Message,
-                "ОК");
+                "OK");
         }
     }
+    
 
     private void OnMessageReceived(string message)
     {

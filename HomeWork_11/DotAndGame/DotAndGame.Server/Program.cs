@@ -1,33 +1,44 @@
-﻿using System.Net;
+﻿using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Sockets;
- 
+
 ServerObject server = new ServerObject();
-await server.ListenAsync(); 
- 
+await server.ListenAsync();
+
 class ServerObject
 {
-    TcpListener tcpListener = new TcpListener(IPAddress.Any, 8888); 
-    List<ClientObject> clients = new List<ClientObject>(); 
+    private TcpListener tcpListener =
+        new TcpListener(IPAddress.Any, 8888);
+
+    private ConcurrentDictionary<string, ClientObject> clients = new();
+
     protected internal void RemoveConnection(string id)
     {
-        ClientObject? client = clients.FirstOrDefault(c => c.Id == id);
-        if (client != null) clients.Remove(client);
-        client?.Close();
+        if (clients.TryRemove(id, out ClientObject? client))
+        {
+            client.Close();
+        }
     }
+
     protected internal async Task ListenAsync()
     {
         try
         {
             tcpListener.Start();
+
             Console.WriteLine("Сервер запущен. Ожидание подключений...");
- 
+
             while (true)
             {
-                TcpClient tcpClient = await tcpListener.AcceptTcpClientAsync();
- 
-                ClientObject clientObject = new ClientObject(tcpClient, this);
-                clients.Add(clientObject);
-                Task.Run(clientObject.ProcessAsync);
+                TcpClient tcpClient =
+                    await tcpListener.AcceptTcpClientAsync();
+
+                ClientObject clientObject =
+                    new ClientObject(tcpClient, this);
+
+                clients.TryAdd(clientObject.Id, clientObject);
+
+                _ = clientObject.ProcessAsync();
             }
         }
         catch (Exception ex)
@@ -39,85 +50,134 @@ class ServerObject
             Disconnect();
         }
     }
- 
-    protected internal async Task BroadcastMessageAsync(string message, string id)
+
+    protected internal async Task BroadcastMessageAsync(string message)
     {
-        foreach (var client in  clients)
+        foreach (var client in clients.Values.ToList())
         {
-            if (client.Id != id) 
+            try
             {
-                await client.Writer.WriteLineAsync(message);
-                await client.Writer.FlushAsync();
+                await client.SendAsync(message);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(ex.Message);
+                RemoveConnection(client.Id);
             }
         }
     }
+
     protected internal void Disconnect()
     {
-        foreach (var client in clients)
+        foreach (var client in clients.Values.ToList())
         {
-            client.Close();
+            RemoveConnection(client.Id);
         }
+
         tcpListener.Stop();
     }
 }
+
 class ClientObject
 {
-    protected internal string Id { get;} = Guid.NewGuid().ToString();
-    protected internal StreamWriter Writer { get;}
-    protected internal StreamReader Reader { get;}
- 
-    TcpClient client;
-    ServerObject server;
- 
+    protected internal string Id { get; } =
+        Guid.NewGuid().ToString();
+
+    private TcpClient client;
+    private ServerObject server;
+
+    private SemaphoreSlim sendLock = new(1, 1);
+
+    protected internal StreamWriter Writer { get; }
+    protected internal StreamReader Reader { get; }
+
+    private string? UserName;
+
     public ClientObject(TcpClient tcpClient, ServerObject serverObject)
     {
         client = tcpClient;
         server = serverObject;
+
         var stream = client.GetStream();
+
         Reader = new StreamReader(stream);
-        Writer = new StreamWriter(stream);
+        Writer = new StreamWriter(stream)
+        {
+            AutoFlush = true
+        };
     }
- 
+
+    public async Task SendAsync(string message)
+    {
+        await sendLock.WaitAsync();
+
+        try
+        {
+            await Writer.WriteLineAsync(message);
+        }
+        finally
+        {
+            sendLock.Release();
+        }
+    }
+
     public async Task ProcessAsync()
     {
         try
         {
-            string? userName = await Reader.ReadLineAsync();
-            string? message = $"{userName} вошел в чат";
-            await server.BroadcastMessageAsync(message, Id);
+            UserName = await Reader.ReadLineAsync();
+
+            if (string.IsNullOrWhiteSpace(UserName))
+                return;
+
+            UserName = UserName.Trim();
+
+            string message = $"{UserName} вошел в чат";
+
             Console.WriteLine(message);
+
+            await server.BroadcastMessageAsync(message);
+
             while (true)
             {
-                try
-                {
-                    message = await Reader.ReadLineAsync();
-                    if (message == null) continue;
-                    message = $"{userName}: {message}";
-                    Console.WriteLine(message);
-                    await server.BroadcastMessageAsync(message, Id);
-                }
-                catch
-                {
-                    message = $"{userName} покинул чат";
-                    Console.WriteLine(message);
-                    await server.BroadcastMessageAsync(message, Id);
+                string? text = await Reader.ReadLineAsync();
+
+                if (text == null)
                     break;
-                }
+
+                if (string.IsNullOrWhiteSpace(text))
+                    continue;
+
+                message = $"{UserName}: {text}";
+
+                Console.WriteLine(message);
+
+                await server.BroadcastMessageAsync(message);
             }
         }
-        catch (Exception e)
+        catch (Exception ex)
         {
-            Console.WriteLine(e.Message);
+            Console.WriteLine($"Ошибка клиента: {ex.Message}");
         }
         finally
         {
             server.RemoveConnection(Id);
+
+            if (!string.IsNullOrWhiteSpace(UserName))
+            {
+                string message = $"{UserName} покинул чат";
+
+                Console.WriteLine(message);
+
+                await server.BroadcastMessageAsync(message);
+            }
         }
     }
+
     protected internal void Close()
     {
-        Writer.Close();
-        Reader.Close();
-        client.Close();
+        try { client.Close(); } catch { }
+        try { Writer.Dispose(); } catch { }
+        try { Reader.Dispose(); } catch { }
     }
 }
